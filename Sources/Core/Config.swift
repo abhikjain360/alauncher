@@ -204,23 +204,14 @@ public struct CleanupSettings: Equatable, Sendable {
         """
 }
 
-public enum AskBackend: String, Equatable, Sendable {
-    case opencode
-    case direct
-}
-
 public struct AskSettings: Equatable, Sendable {
     public var enabled = true
     /// Spoken prefixes, matched case- and punctuation-insensitively at the start of the transcript.
     public var prefixes = ["my lord", "milord"]
-    public var backend = AskBackend.opencode
-    /// The opencode executable, found through PATH plus `launcher.extraPath`.
-    public var opencode = "opencode"
-    /// opencode `provider/model`.
-    public var model = "deepseek/deepseek-flash"
-    /// opencode model variant, sent as `model#variant`.
+    public var baseURL = "https://api.deepseek.com/anthropic"
+    public var model = "deepseek-flash"
     public var reasoning = "high"
-    public var tools = ["websearch", "webfetch"]
+    public var webSearch = true
     public var prompt = AskSettings.defaultPrompt
 
     public init() {}

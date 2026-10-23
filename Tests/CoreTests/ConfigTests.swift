@@ -51,7 +51,7 @@ private func defaultFixture() throws -> String {
         ("[dictation]\nhold_key = \"not_a_key\"\n", "dictation.hold_key"),
         ("[app]\nlog_level = \"verbose\"\n", "app.log_level"),
         ("[dictation.insert]\nmethod = \"write\"\n", "dictation.insert.method"),
-        ("[ask]\nbackend = \"other\"\n", "ask.backend"),
+        ("[ask]\nbase_url = \"ftp://example.com\"\n", "ask.base_url"),
         ("[cleanup]\nbase_url = \"ftp://example.com\"\n", "cleanup.base_url"),
         ("[ask]\nprefixes = []\n", "ask.prefixes"),
         ("[dictation]\nhistory_limit = -1\n", "dictation.history_limit"),

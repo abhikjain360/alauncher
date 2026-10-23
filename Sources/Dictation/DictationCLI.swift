@@ -98,7 +98,7 @@ public enum DictationCLI {
 
     private static func ask(_ question: String, config: Config) async throws {
         let start = Date()
-        let runner = await AskRunner(ask: config.ask, cleanup: config.cleanup, extraPath: config.launcher.extraPath)
+        let runner = await AskRunner(ask: config.ask, apiKey: config.cleanup.apiKey)
         let firstText = FirstTextClock()
         let answer = try await runner.run(question) { delta in
             firstText.mark()
@@ -106,8 +106,8 @@ public enum DictationCLI {
         }
         print("")
         let first = firstText.elapsed(since: start).map { String(format: "%.3f s", $0) } ?? "-"
-        printError(String(format: "ask %.3f s (first text %@, backend %@, tools: %@)", Date().timeIntervalSince(start), first,
-                          config.ask.backend.rawValue, answer.toolsUsed.isEmpty ? "none" : answer.toolsUsed.joined(separator: ", ")))
+        printError(String(format: "ask %.3f s (first text %@, %@, tools: %@)", Date().timeIntervalSince(start), first,
+                          config.ask.model, answer.toolsUsed.isEmpty ? "none" : answer.toolsUsed.joined(separator: ", ")))
     }
 
     private static func dictateFile(path: String, config: Config) async throws {

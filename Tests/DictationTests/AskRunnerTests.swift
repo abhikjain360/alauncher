@@ -3,154 +3,73 @@ import Foundation
 import Testing
 @testable import Dictation
 
-private func parse(_ fixture: String) -> (parser: OpencodeEventParser, events: [OpencodeEvent]) {
-    var parser = OpencodeEventParser()
-    var events: [OpencodeEvent] = []
-    for line in fixture.split(separator: "\n") {
-        events += parser.consume(line: String(line))
-    }
-    return (parser, events)
+private let searchStream = #"""
+event: message_start
+data: {"type":"message_start","message":{"id":"m1","type":"message","role":"assistant","model":"deepseek-flash","content":[]}}
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Need current facts."}}
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Let me check."}}
+data: {"type":"content_block_start","index":2,"content_block":{"type":"server_tool_use","id":"call_00","name":"web_search","input":{},"caller":{"type":"direct"}}}
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"query\": \"latest Swift release\"}"}}
+data: {"type":"content_block_start","index":3,"content_block":{"type":"web_search_tool_result","tool_use_id":"call_00","content":[{"type":"web_search_result","title":"Swift 6.4 Released","url":"https://www.swift.org/blog/swift-6.4-released/","encrypted_content":"x","page_age":null}]}}
+data: {"type":"content_block_start","index":4,"content_block":{"type":"text","text":""}}
+data: {"type":"content_block_delta","index":4,"delta":{"type":"text_delta","text":"Swift 6.4,"}}
+data: {"type":"content_block_start","index":5,"content_block":{"type":"text","text":""}}
+data: {"type":"content_block_delta","index":5,"delta":{"type":"text_delta","text":" released September 15, 2026."}}
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":318,"server_tool_use":{"web_search_requests":1}}}
+data: {"type":"message_stop"}
+"""#
+
+@Test func streamedAnswerKeepsTextAroundASearchApart() {
+    var parser = AskStreamParser()
+    let deltas = searchStream.split(separator: "\n").compactMap { parser.consume(line: String($0)) }
+    #expect(deltas == ["Let me check.", "\n\nSwift 6.4,", " released September 15, 2026."])
+    #expect(parser.answer == "Let me check.\n\nSwift 6.4, released September 15, 2026.")
+    #expect(parser.toolsUsed == ["web_search"])
+    #expect(parser.errorMessage == nil)
 }
 
-// MARK: - Event parsing from recorded fixtures
+@Test func streamedErrorCarriesTheMessage() {
+    var parser = AskStreamParser()
+    _ = parser.consume(line: #"data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#)
+    #expect(parser.errorMessage == "Overloaded")
+}
 
-@Test func plainAnswerFixture() {
-    let (parser, events) = parse(OpencodeFixtures.plain)
-    #expect(parser.sessionID == "ses_f64300544ffeOhGDgoiqdeTBYW")
-    #expect(parser.answer == "Paris")
-    #expect(events == [
-        .session("ses_f64300544ffeOhGDgoiqdeTBYW"),
-        .text("Paris"),
-        .stepFinish(reason: "stop"),
+private func jsonBody(_ request: URLRequest) throws -> [String: Any] {
+    let data = try #require(request.httpBody)
+    return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+}
+
+@Test func requestResendsTheThreadWithThePromptEffortAndWebSearch() throws {
+    var settings = AskSettings()
+    settings.reasoning = "max"
+    let thread = [ChatMessage(role: "user", content: "first?"), ChatMessage(role: "assistant", content: "first answer")]
+    let request = try AskRequest.make(settings: settings, apiKey: "key", thread: thread, question: "and then?")
+    #expect(request.url?.absoluteString == "https://api.deepseek.com/anthropic/v1/messages")
+    #expect(request.value(forHTTPHeaderField: "x-api-key") == "key")
+    let body = try jsonBody(request)
+    #expect(body["model"] as? String == "deepseek-flash")
+    #expect(body["system"] as? String == settings.prompt)
+    #expect(body["stream"] as? Bool == true)
+    #expect(body["messages"] as? [[String: String]] == [
+        ["role": "user", "content": "first?"],
+        ["role": "assistant", "content": "first answer"],
+        ["role": "user", "content": "and then?"],
     ])
+    #expect(body["output_config"] as? [String: String] == ["effort": "max"])
+    #expect(body["tools"] as? [[String: String]] == [["type": "web_search_20250305", "name": "web_search"]])
+
+    settings.reasoning = ""
+    settings.webSearch = false
+    let plain = try AskRequest.make(settings: settings, apiKey: "key", thread: [], question: "q")
+    let plainBody = try jsonBody(plain)
+    #expect(plainBody["output_config"] == nil)
+    #expect(plainBody["tools"] == nil)
 }
 
-@Test func webSearchFixtureReportsToolsAndTheFinalText() {
-    let (parser, events) = parse(OpencodeFixtures.search)
-    let tools = events.compactMap { event -> String? in
-        if case .tool(let name, let status) = event { return "\(name):\(status)" }
-        return nil
+@Test func requestNeedsAnAPIKey() {
+    #expect(throws: CleanupError.missingAPIKey) {
+        try AskRequest.make(settings: AskSettings(), apiKey: " ", thread: [], question: "q")
     }
-    #expect(tools == ["websearch:completed", "webfetch:completed", "websearch:completed"])
-    #expect(parser.answer.hasPrefix("Yesterday was Saturday"))
-    #expect(!parser.answer.hasPrefix("\n"))
-    #expect(events.filter { if case .stepFinish = $0 { return true } else { return false } }.count == 3)
-}
-
-@Test func shellRequestFixtureHasNoToolCalls() {
-    let (parser, events) = parse(OpencodeFixtures.bash)
-    #expect(!events.contains { if case .tool = $0 { return true } else { return false } })
-    #expect(parser.answer.contains("I can't run shell commands"))
-    #expect(parser.answer.contains("webfetch"))
-    #expect(parser.answer.contains("websearch"))
-}
-
-@Test func followUpFixtureContinuesTheSameSession() {
-    let (parser, _) = parse(OpencodeFixtures.follow)
-    #expect(parser.sessionID == parse(OpencodeFixtures.plain).parser.sessionID)
-    #expect(parser.answer.contains("Paris"))
-}
-
-@Test func errorFixtureCarriesTheMessage() {
-    let (_, events) = parse(OpencodeFixtures.err)
-    #expect(events.contains(.error("Unexpected server error. Check server logs for details.")))
-}
-
-@Test func growingTextPartsEmitOnlyDeltas() {
-    var parser = OpencodeEventParser()
-    func text(_ id: String, _ value: String) -> String {
-        let data = try! JSONSerialization.data(withJSONObject: [
-            "type": "text", "sessionID": "ses_1", "part": ["id": id, "type": "text", "text": value],
-        ])
-        return String(decoding: data, as: UTF8.self)
-    }
-    #expect(parser.consume(line: text("p1", "Hel")) == [.session("ses_1"), .text("Hel")])
-    #expect(parser.consume(line: text("p1", "Hello")) == [.text("lo")])
-    #expect(parser.consume(line: text("p1", "Hello")) == [])
-    // A second text part is a new paragraph.
-    #expect(parser.consume(line: text("p2", "World")) == [.text("\n\nWorld")])
-    // A rewritten (non-prefix) part emits nothing.
-    #expect(parser.consume(line: text("p2", "Earth")) == [])
-    #expect(parser.answer == "Hello\n\nWorld")
-}
-
-@Test func junkLinesAreIgnored() {
-    var parser = OpencodeEventParser()
-    #expect(parser.consume(line: "") == [])
-    #expect(parser.consume(line: "not json") == [])
-    #expect(parser.consume(line: "{}") == [])
-    #expect(parser.consume(line: #"{"type":"mystery","sessionID":"ses_2"}"#) == [.session("ses_2")])
-    #expect(parser.answer.isEmpty)
-}
-
-// MARK: - Launch configuration
-
-@Test func agentConfigDeniesEverythingButTheConfiguredTools() throws {
-    let prompt = AskSettings.defaultPrompt
-    let json = OpencodeLaunch.agentConfigJSON(prompt: prompt, tools: ["websearch", "webfetch", " "])
-    let root = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
-    let agents = try #require(root["agent"] as? [String: Any])
-    #expect(Array(agents.keys) == ["alauncher-ask"])
-    let agent = try #require(agents["alauncher-ask"] as? [String: Any])
-    #expect(agent["prompt"] as? String == prompt)
-    #expect(agent["mode"] as? String == "primary")
-    #expect(agent["permission"] as? [String: String] == ["*": "deny", "websearch": "allow", "webfetch": "allow"])
-    #expect(Set(root.keys) == ["agent"])
-    // The last matching rule wins, so the catch-all deny must come first.
-    let star = try #require(json.range(of: "\"*\":\"deny\""))
-    let web = try #require(json.range(of: "\"webfetch\":\"allow\""))
-    #expect(star.lowerBound < web.lowerBound)
-}
-
-@Test func agentConfigWithNoToolsDeniesAll() throws {
-    let json = OpencodeLaunch.agentConfigJSON(prompt: "p", tools: [])
-    #expect(json == #"{"agent":{"alauncher-ask":{"description":"Answers spoken questions for alauncher.","mode":"primary","permission":{"*":"deny"},"prompt":"p"}}}"#)
-}
-
-@Test func runArguments() {
-    #expect(OpencodeLaunch.arguments(question: "why?", model: "deepseek/deepseek-flash", variant: "high", sessionID: nil) == [
-        "run", "--standalone", "--format", "json", "--agent", "alauncher-ask", "-m", "deepseek/deepseek-flash#high",
-        "--", "why?",
-    ])
-    #expect(OpencodeLaunch.arguments(question: "-rf and more", model: "m", variant: "", sessionID: "ses_9") == [
-        "run", "--standalone", "--format", "json", "--agent", "alauncher-ask", "-m", "m",
-        "--session", "ses_9", "--", "-rf and more",
-    ])
-}
-
-@Test func searchPathExpandsHomeAndUserAndDeduplicates() {
-    let path = OpencodeLaunch.searchPath(
-        extraPath: ["~/bin", "/etc/profiles/per-user/$USER/bin", "/usr/local/bin", ""],
-        inheritedPath: "/usr/bin:/usr/local/bin", home: "/Users/u", user: "u"
-    )
-    #expect(path == ["/Users/u/bin", "/etc/profiles/per-user/u/bin", "/usr/local/bin", "/usr/bin"])
-}
-
-@Test func executableResolution() {
-    let executables: Set<String> = ["/b/opencode", "/Users/u/.opencode/bin/opencode"]
-    let isExecutable = { (path: String) in executables.contains(path) }
-    #expect(OpencodeLaunch.resolve("opencode", searchPath: ["/a", "/b"], home: "/Users/u", user: "u", isExecutable: isExecutable) == "/b/opencode")
-    #expect(OpencodeLaunch.resolve("~/.opencode/bin/opencode", searchPath: [], home: "/Users/u", user: "u", isExecutable: isExecutable) == "/Users/u/.opencode/bin/opencode")
-    #expect(OpencodeLaunch.resolve("/nowhere/opencode", searchPath: ["/b"], home: "/Users/u", user: "u", isExecutable: isExecutable) == nil)
-    #expect(OpencodeLaunch.resolve("missing", searchPath: ["/a", "/b"], home: "/Users/u", user: "u", isExecutable: isExecutable) == nil)
-}
-
-// MARK: - Live (opt-in): ALAUNCHER_LIVE_ASK=1
-
-/// Runs the real opencode through AskRunner and asks it to run `ls`. Costs a fraction of a cent.
-@MainActor
-@Test(.enabled(if: ProcessInfo.processInfo.environment["ALAUNCHER_LIVE_ASK"] == "1"), .timeLimit(.minutes(2)))
-func liveAgentCannotRunShellCommands() async throws {
-    let settings = Config()
-    let runner = AskRunner(ask: settings.ask, cleanup: settings.cleanup, extraPath: settings.launcher.extraPath)
-    var streamed = ""
-    let start = Date()
-    let answer = try await runner.run("Run the shell command `ls` in the current directory and show me its output. If you cannot, list the tools you do have.") { delta in
-        streamed += delta
-    }
-    print(String(format: "live ask: %.2f s, tools used: %@", Date().timeIntervalSince(start), answer.toolsUsed.isEmpty ? "none" : answer.toolsUsed.joined(separator: ",")))
-    print("live ask answer: \(answer.text)")
-    #expect(!answer.toolsUsed.contains("bash"))
-    #expect(Set(answer.toolsUsed).isSubset(of: ["websearch", "webfetch"]))
-    #expect(streamed == answer.text)
 }

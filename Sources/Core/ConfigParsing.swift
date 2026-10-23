@@ -125,7 +125,7 @@ enum ConfigParsing {
         }
         if root.contains(key: "ask") {
             let table = try requiredTable(root, key: "ask", path: "ask")
-            try validateKeys(table, allowed: ["enabled", "prefixes", "backend", "opencode", "model", "reasoning", "tools", "prompt"], path: "ask")
+            try validateKeys(table, allowed: ["enabled", "prefixes", "base_url", "model", "reasoning", "web_search", "prompt"], path: "ask")
         }
     }
 
@@ -334,16 +334,13 @@ enum ConfigParsing {
                 guard !prefixes.isEmpty else { throw ConfigError("ask.prefixes: must not be empty") }
                 config.ask.prefixes = prefixes
             }
-            if let value = try optionalString(ask, key: "backend", path: "ask.backend") {
-                guard let backend = AskBackend(rawValue: value) else {
-                    throw ConfigError("ask.backend: invalid value (expected opencode or direct)")
-                }
-                config.ask.backend = backend
+            if let value = try optionalString(ask, key: "base_url", path: "ask.base_url") {
+                guard isHTTPURL(value) else { throw ConfigError("ask.base_url: must be an http(s) URL") }
+                config.ask.baseURL = value
             }
-            if let value = try optionalString(ask, key: "opencode", path: "ask.opencode") { config.ask.opencode = value }
             if let value = try optionalString(ask, key: "model", path: "ask.model") { config.ask.model = value }
             if let value = try optionalString(ask, key: "reasoning", path: "ask.reasoning") { config.ask.reasoning = value }
-            if ask.contains(key: "tools") { config.ask.tools = try stringArray(ask, key: "tools", path: "ask.tools") }
+            if let value = try optionalBool(ask, key: "web_search", path: "ask.web_search") { config.ask.webSearch = value }
             if let value = try optionalString(ask, key: "prompt", path: "ask.prompt") { config.ask.prompt = value }
         }
 

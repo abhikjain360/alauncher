@@ -450,9 +450,7 @@ final class DictationController {
         pendingRaw = false
         self.session = session
         transcriber.prepare()
-        if frozen.cleanup.enabled || frozen.ask.backend == .direct {
-            CleanupClient.shared.warmUp(baseURL: frozen.cleanup.baseURL)
-        }
+        warmUpModelAPI(frozen)
 
         let generation = session.generation
         let callbacks = AudioCapture.Callbacks(
@@ -509,8 +507,14 @@ final class DictationController {
         )
         self.session = session
         transcriber.prepare()
-        if frozen.cleanup.enabled || frozen.ask.backend == .direct {
-            CleanupClient.shared.warmUp(baseURL: frozen.cleanup.baseURL)
+        warmUpModelAPI(frozen)
+    }
+
+    private func warmUpModelAPI(_ config: Config) {
+        if config.cleanup.enabled {
+            CleanupClient.shared.warmUp(baseURL: config.cleanup.baseURL)
+        } else if config.ask.enabled {
+            CleanupClient.shared.warmUp(baseURL: config.ask.baseURL)
         }
     }
 
@@ -803,7 +807,7 @@ final class DictationController {
             runner = existing
             panel.appendEntry(TextPanel.Entry(heading: question, body: ""))
         } else {
-            runner = AskRunner(ask: session.config.ask, cleanup: session.config.cleanup, extraPath: session.config.launcher.extraPath)
+            runner = AskRunner(ask: session.config.ask, apiKey: session.config.cleanup.apiKey)
             askRunner = runner
             panel.show(entries: [TextPanel.Entry(heading: question, body: "")], hint: Self.panelHint)
             askOwnsPanel = true
@@ -959,8 +963,7 @@ final class DictationController {
             return error.description
         case let error as AskError:
             switch error {
-            case .backend: return "opencode reported an error"
-            case .processFailed(let status, _): return "opencode exited with status \(status)"
+            case .backend: return "the model API reported an error"
             default: return error.description
             }
         case let error as URLError:
