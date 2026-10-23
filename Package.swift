@@ -11,13 +11,7 @@ let package = Package(
         .package(path: "Packages/Calc"),
         .package(path: "Packages/Search"),
         .package(url: "https://github.com/dduan/TOMLDecoder", exact: "0.4.5"),
-        // Pinned to a main commit: the last tag (v0.9.1, January 2026) predates the
-        // NemoTextProcessing trait, which is switched off to skip an unused binary.
-        .package(
-            url: "https://github.com/FluidInference/FluidAudio",
-            revision: "fbc1b867a59a223f1b55cbc8fb20df7e1bdf7859",
-            traits: []
-        ),
+        .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.17.7", traits: []),
     ],
     targets: [
         .target(
