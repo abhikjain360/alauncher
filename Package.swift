@@ -11,7 +11,7 @@ let package = Package(
         .package(path: "Packages/Calc"),
         .package(path: "Packages/Search"),
         .package(url: "https://github.com/dduan/TOMLDecoder", exact: "0.4.5"),
-        .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.17.7", traits: []),
+        .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.5", traits: []),
     ],
     targets: [
         .target(
