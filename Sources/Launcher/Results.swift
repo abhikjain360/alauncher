@@ -17,6 +17,8 @@ struct LauncherRow: Sendable {
         case emoji(EmojiMatch)
         /// An item of a choices command's round, by its index in the round. Enter picks it.
         case pick(Int)
+        /// A free-typed custom value in an `allow_custom` choices round. Enter submits it.
+        case pickCustom(String)
     }
 
     var content: Content
@@ -38,6 +40,7 @@ struct LauncherRow: Sendable {
         case .choice(let choice): return "choice:\(choice.value)"
         case .emoji(let match): return EmojiIndex.frecencyID(for: match.entry.emoji)
         case .pick(let index): return "pick:\(index)"
+        case .pickCustom(let value): return "pick-custom:\(value)"
         }
     }
 
@@ -203,7 +206,7 @@ struct ResultBuilder {
         let matches: [(index: Int, match: FuzzyMatch)] = trimmed.isEmpty
             ? round.items.indices.map { (index: $0, match: FuzzyMatch(score: 0, positions: [])) }
             : round.titles.sortedMatches(trimmed)
-        return matches.map { found in
+        var rows = matches.map { found in
             let item = round.items[found.index]
             return LauncherRow(
                 content: .pick(found.index),
@@ -215,5 +218,18 @@ struct ResultBuilder {
                 isEnabled: true
             )
         }
+        if round.allowCustom, !trimmed.isEmpty,
+           !round.items.contains(where: { $0.title.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            rows.append(LauncherRow(
+                content: .pickCustom(trimmed),
+                title: trimmed,
+                titlePositions: [],
+                subtitle: round.customSubtitle ?? "Create \"\(trimmed)\"",
+                hint: "New",
+                icon: nil,
+                isEnabled: true
+            ))
+        }
+        return rows
     }
 }

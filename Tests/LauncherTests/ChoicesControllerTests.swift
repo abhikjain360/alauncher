@@ -303,4 +303,22 @@ struct ChoicesControllerTests {
         #expect(log.lastRun?.targetPID == 4242)
         #expect(!panel.isVisible)
     }
+
+    @Test("an allow_custom round submits a typed value when no existing item matches")
+    func allowCustomSubmit() async {
+        let controller = await makeController()
+        panel.type("vault")
+        controller.panelActivate()
+        log.finish(#"{"id": "session", "allow_custom": true, "custom_subtitle": "Create session", "items": ["a", "work"]}"#)
+
+        panel.type("new-session")
+        #expect(panel.titles == ["new-session"])
+        #expect(panel.rows.first?.subtitle == "Create session")
+        #expect(panel.selection == 0)
+
+        controller.panelActivate()
+        #expect(log.events.last == #"capture Vault ["session", "new-session"]"#)
+        log.finish("")
+        #expect(!panel.isVisible)
+    }
 }

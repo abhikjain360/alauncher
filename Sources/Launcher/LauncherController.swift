@@ -525,7 +525,7 @@ final class LauncherController {
             effects.recordLaunch(frecency, EmojiIndex.frecencyID(for: emoji))
             hide()
             effects.insert(emoji, nil, true)
-        case .calculationError, .choice, .pick:
+        case .calculationError, .choice, .pick, .pickCustom:
             return
         }
     }
@@ -771,15 +771,25 @@ final class LauncherController {
         updateRows(keepSelection: false)
     }
 
-    /// Enter on an item: the next run, with the round's id and the item's value.
+    /// Enter on an item (or custom query in an `allow_custom` round): the next run, with the
+    /// round's id and the chosen value.
     private func pickChoice() {
-        guard var session = choices, !session.isRunning, let round = session.rounds.last,
-              case .pick(let index)? = selectedRow?.content, round.items.indices.contains(index) else {
+        guard var session = choices, !session.isRunning, let round = session.rounds.last else {
+            effects.beep()
+            return
+        }
+        let chosenValue: String
+        switch selectedRow?.content {
+        case .pick(let index) where round.items.indices.contains(index):
+            chosenValue = round.items[index].value
+        case .pickCustom(let value) where round.allowCustom:
+            chosenValue = value
+        default:
             effects.beep()
             return
         }
         if case .window(let path, let windows) = session.source {
-            guard let windowIndex = Int(round.items[index].value), windows.indices.contains(windowIndex) else {
+            guard let windowIndex = Int(chosenValue), windows.indices.contains(windowIndex) else {
                 effects.beep()
                 return
             }
@@ -797,7 +807,7 @@ final class LauncherController {
         invocation.targetPID = effects.frontmostPID()
         session.source = .script(invocation)
         choices = session
-        startChoicesRun(arguments: [round.id, round.items[index].value], filter: "")
+        startChoicesRun(arguments: [round.id, chosenValue], filter: "")
     }
 
     /// Esc: abandons the run in flight, or leaves the round on screen, for the round before it.

@@ -86,6 +86,9 @@ struct ChoicesTests {
         #expect(error(#"{"items": [{"title": "a", "value": false}]}"#) == #""items[0].value" must be a string"#)
         #expect(error(#"{"id": 3, "items": []}"#) == #""id" must be a string"#)
         #expect(error(#"{"placeholder": [], "items": []}"#) == #""placeholder" must be a string"#)
+        #expect(error(#"{"allow_custom": "yes", "items": []}"#) == #""allow_custom" must be a boolean"#)
+        #expect(error(#"{"allow_custom": 1, "items": []}"#) == #""allow_custom" must be a boolean"#)
+        #expect(error(#"{"custom_subtitle": 7, "items": []}"#) == #""custom_subtitle" must be a string"#)
     }
 
     @Test("a round's rows: every item in order, or every fuzzy match best first, with subtitles")
@@ -107,6 +110,33 @@ struct ChoicesTests {
         #expect(ResultBuilder.pickRows(round, query: "cafe").map(\.title) == ["Café"])
         #expect(ResultBuilder.pickRows(round, query: "zzz").isEmpty)
         #expect(ResultBuilder.pickRows(ChoicesRound(id: "", placeholder: nil, items: []), query: "").isEmpty)
+    }
+
+    @Test("allow_custom offers the typed query when no item matches exactly")
+    func allowCustomRows() throws {
+        let parsed = try round(#"{"id": "session", "allow_custom": true, "custom_subtitle": "Create new session", "items": ["workspace", "personal"]}"#)
+        #expect(parsed.allowCustom)
+        #expect(parsed.customSubtitle == "Create new session")
+
+        // Empty query shows only existing items.
+        #expect(ResultBuilder.pickRows(parsed, query: " ").map(\.title) == ["workspace", "personal"])
+
+        // Exact (case-insensitive) match does not duplicate as a custom row.
+        let exact = ResultBuilder.pickRows(parsed, query: "Personal")
+        #expect(exact.map(\.title) == ["personal"])
+        #expect(exact.map(\.id) == ["pick:1"])
+
+        // Partial fuzzy match keeps existing match first, and offers the typed value below it.
+        let partial = ResultBuilder.pickRows(parsed, query: "work")
+        #expect(partial.map(\.title) == ["workspace", "work"])
+        #expect(partial.map(\.id) == ["pick:0", "pick-custom:work"])
+        #expect(partial[1].subtitle == "Create new session")
+
+        // No matches: custom value becomes the only row (auto-selected on Enter).
+        let fresh = ResultBuilder.pickRows(parsed, query: "new-proj")
+        #expect(fresh.map(\.title) == ["new-proj"])
+        #expect(fresh.map(\.id) == ["pick-custom:new-proj"])
+        #expect(fresh.first?.hint == "New")
     }
 
     @Test("filtering 5,000 items per keystroke stays fast")

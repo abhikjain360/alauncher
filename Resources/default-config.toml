@@ -59,8 +59,10 @@ max_age = 10000                         # zoxide's _ZO_MAXAGE
 #
 # With choices = true, every run prints one JSON object. {"id": "…", "items": [...]}
 # lists items to pick from, each a string or {"title", "subtitle", "value"}; picking one
-# runs the command again with the id as $1 and the value as $2. {"final": "text"} ends
-# it, and mode says what happens to the text. Empty output ends it quietly.
+# runs the command again with the id as $1 and the value as $2. Optional "allow_custom": true
+# (and "custom_subtitle": "…") also offers whatever the user typed when no item matches
+# exactly. {"final": "text"} ends it, and mode says what happens to the text. Empty output
+# ends it quietly.
 #
 # Every item a round prints is listed, however many there are; a command that wants a
 # shorter list prints fewer items, or pages with one round per page.

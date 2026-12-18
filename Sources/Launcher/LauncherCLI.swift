@@ -153,7 +153,7 @@ public enum LauncherCLI {
             return line
         case .choice(let choice):
             return "  \(choice.title)"
-        case .pick:
+        case .pick, .pickCustom:
             return "  \(row.title)"
         case .emoji(let match):
             let line = String(format: "%8.1f", match.score) + "  emoji    \(match.entry.emoji) \(row.title)"

@@ -19,15 +19,27 @@ struct ChoicesRound: Sendable {
     let id: String
     let placeholder: String?
     let items: [ChoicesItem]
+    /// When true, a non-empty typed query without an exact title match is offered as a custom pick.
+    let allowCustom: Bool
+    /// Subtitle shown on the custom pick row when `allowCustom` is true.
+    let customSubtitle: String?
     /// The titles, prepared once for filtering on every keystroke.
     let titles: FuzzyList
     /// What was typed in this round, put back when Esc returns to it.
     var filter = ""
 
-    init(id: String, placeholder: String?, items: [ChoicesItem]) {
+    init(
+        id: String,
+        placeholder: String?,
+        items: [ChoicesItem],
+        allowCustom: Bool = false,
+        customSubtitle: String? = nil
+    ) {
         self.id = id
         self.placeholder = placeholder
         self.items = items
+        self.allowCustom = allowCustom
+        self.customSubtitle = customSubtitle
         titles = FuzzyList(items.map(\.title))
     }
 }
@@ -78,7 +90,9 @@ enum ChoicesOutput {
             return .round(ChoicesRound(
                 id: try optionalString(object["id"], name: "id") ?? "",
                 placeholder: try optionalString(object["placeholder"], name: "placeholder"),
-                items: parsed
+                items: parsed,
+                allowCustom: try optionalBool(object["allow_custom"], name: "allow_custom") ?? false,
+                customSubtitle: try optionalString(object["custom_subtitle"], name: "custom_subtitle")
             ))
         }
     }
@@ -105,6 +119,15 @@ enum ChoicesOutput {
         guard let value, !(value is NSNull) else { return nil }
         guard let string = value as? String else { throw ChoicesError(#""\#(name)" must be a string"#) }
         return string
+    }
+
+    /// Absent and null both leave it unset. Rejects numeric 0/1 from Foundation's NSNumber bridging.
+    private static func optionalBool(_ value: Any?, name: String) throws -> Bool? {
+        guard let value, !(value is NSNull) else { return nil }
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+            throw ChoicesError(#""\#(name)" must be a boolean"#)
+        }
+        return number.boolValue
     }
 }
 
