@@ -194,9 +194,17 @@ public final class CleanupClient: Sendable {
         return configuration
     }
 
-    /// Cleans up a transcript with `settings.prompt`.
-    public func cleanUp(_ transcript: String, settings: CleanupSettings) async throws -> String {
-        try await complete(prompt: TextProcessing.fillPrompt(settings.prompt, transcript: transcript), settings: settings)
+    /// Cleans up a transcript with `settings.prompt`, optionally injecting speaker memory and app context.
+    public func cleanUp(
+        _ transcript: String,
+        settings: CleanupSettings,
+        memory: String? = nil,
+        appContext: String? = nil
+    ) async throws -> String {
+        try await complete(
+            prompt: TextProcessing.fillPrompt(settings.prompt, transcript: transcript, memory: memory, appContext: appContext),
+            settings: settings
+        )
     }
 
     /// One non-streaming completion of `prompt` as a user message. Throws `CleanupError`.

@@ -75,6 +75,34 @@ func fillersAreRemovedAsWholeWords(text: String, expected: String) {
     #expect(!filled.contains("${output}"))
 }
 
+@Test func promptInjectsMemoryBeforeAppContextAndTranscript() throws {
+    let filled = TextProcessing.fillPrompt(
+        CleanupSettings.defaultPrompt,
+        transcript: "run cowhere",
+        memory: "## Vocabulary\n- Cohere, zmx",
+        appContext: "terminal (Zellij)"
+    )
+    let memoryRange = try #require(filled.range(of: "<speaker_memory>"))
+    let contextRange = try #require(filled.range(of: "<context app=\"terminal (Zellij)\" />"))
+    let transcriptRange = try #require(filled.range(of: "<transcript>"))
+    #expect(memoryRange.lowerBound < contextRange.lowerBound)
+    #expect(contextRange.lowerBound < transcriptRange.lowerBound)
+    #expect(filled.contains("- Cohere, zmx"))
+    #expect(filled.contains("<transcript>\nrun cowhere\n</transcript>"))
+}
+
+@Test func promptSupportsExplicitMemoryPlaceholder() {
+    let filled = TextProcessing.fillPrompt(
+        "Rules.\n${memory}\n<transcript>\n${output}\n</transcript>",
+        transcript: "hi",
+        memory: "My terms",
+        appContext: "browser (Helium)"
+    )
+    #expect(filled.contains("Rules.\nMy terms\n"))
+    #expect(!filled.contains("<speaker_memory>"))
+    #expect(filled.contains("<context app=\"browser (Helium)\" />\n\n<transcript>\nhi\n</transcript>"))
+}
+
 @Test func blankText() {
     #expect(TextProcessing.isBlank(""))
     #expect(TextProcessing.isBlank("  \n"))

@@ -55,6 +55,8 @@ private func defaultFixture() throws -> String {
         ("[cleanup]\nbase_url = \"ftp://example.com\"\n", "cleanup.base_url"),
         ("[ask]\nprefixes = []\n", "ask.prefixes"),
         ("[dictation]\nhistory_limit = -1\n", "dictation.history_limit"),
+        ("[dictation.memory]\nmax_chars = 50\n", "dictation.memory.max_chars"),
+        ("[dictation.memory]\ncorrections_limit = -1\n", "dictation.memory.corrections_limit"),
     ]
     for (text, key) in cases {
         // The assertions intentionally check the public path, not a TOMLDecoder implementation detail.
@@ -114,6 +116,13 @@ private func defaultFixture() throws -> String {
         end_pause = "2s"
         wake_timeout = "6s"
         follow_up = "11s"
+
+        [dictation.memory]
+        enabled = false
+        include_app_context = false
+        auto_distill = false
+        max_chars = 1500
+        corrections_limit = 100
         """, secretsText: nil)
     #expect(config.dictation.saveRecordings)
     #expect(config.dictation.recordingsLimit == 7)
@@ -124,6 +133,11 @@ private func defaultFixture() throws -> String {
     #expect(config.dictation.handsFree.endPause == .seconds(2))
     #expect(config.dictation.handsFree.wakeTimeout == .seconds(6))
     #expect(config.dictation.handsFree.followUp == .seconds(11))
+    #expect(!config.dictation.memory.enabled)
+    #expect(!config.dictation.memory.includeAppContext)
+    #expect(!config.dictation.memory.autoDistill)
+    #expect(config.dictation.memory.maxChars == 1500)
+    #expect(config.dictation.memory.correctionsLimit == 100)
 }
 
 @Test func handsFreeCleanupOverrideParsesAndApplies() throws {

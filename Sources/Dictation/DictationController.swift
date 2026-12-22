@@ -17,6 +17,7 @@ final class DictationSession {
     var isRaw = false
     var sendIt = false
     var isRecording = true
+    var memoryChars = 0
     var firstBufferAt: Date?
     var superseded = false
     var cancelled = false
@@ -54,6 +55,7 @@ final class DictationController {
     private let transcriber: Transcriber
     private let history: DictationHistory
     private let recordingStore: RecordingStore
+    private let memoryStore = DictationMemoryStore.shared
     private let pill = OverlayPill.shared
     private let panel = TextPanel.shared
 
@@ -84,6 +86,7 @@ final class DictationController {
         self.history = history
         config = configStore.current
         recordingStore = RecordingStore(limit: config.dictation.recordingsLimit)
+        memoryStore.update(correctionsLimit: config.dictation.memory.correctionsLimit)
         let settings = config.dictation
         weak var controller: DictationController?
         transcriber = Transcriber(model: settings.model, unloadAfter: settings.unloadAfter) { status in
@@ -105,6 +108,7 @@ final class DictationController {
         }
         history.limit = config.dictation.historyLimit
         if config.dictation.enabled { startListening() }
+        scheduleBackgroundDistill(for: config)
 
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
@@ -382,6 +386,7 @@ final class DictationController {
         config = new
         history.limit = new.dictation.historyLimit
         recordingStore.update(limit: new.dictation.recordingsLimit)
+        memoryStore.update(correctionsLimit: new.dictation.memory.correctionsLimit)
         if new.dictation.enabled != old.dictation.enabled {
             new.dictation.enabled ? startListening() : stopListening()
         }
@@ -821,11 +826,17 @@ final class DictationController {
         }
 
         let cleanupStart = Date()
+        let memoryBlock = promptMemory(for: session.config)
+        let appContext = promptAppContext(for: session)
+        session.memoryChars = memoryBlock?.count ?? 0
         do {
-            let cleaned = try await CleanupClient.shared.cleanUp(filtered, settings: cleanupSettings(for: session))
+            let cleaned = try await CleanupClient.shared.cleanUp(
+                filtered, settings: cleanupSettings(for: session), memory: memoryBlock, appContext: appContext
+            )
             session.record.timings.postProcessing = Date().timeIntervalSince(cleanupStart)
             guard isCurrent(session) else { return end(session, outcome: session.superseded ? .superseded : .cancelled) }
             session.record.cleanedText = cleaned
+            scheduleBackgroundDistill(for: session.config)
             await insert(cleaned, session: session)
         } catch {
             session.record.timings.postProcessing = Date().timeIntervalSince(cleanupStart)
@@ -884,6 +895,26 @@ final class DictationController {
     private func cleanupSettings(for session: DictationSession) -> CleanupSettings {
         guard session.isHandsFree else { return session.config.cleanup }
         return session.config.cleanup.applying(session.config.dictation.handsFree.cleanup)
+    }
+
+    private func promptMemory(for config: Config) -> String? {
+        guard config.dictation.memory.enabled else { return nil }
+        return memoryStore.promptMemoryBlock(maxChars: config.dictation.memory.maxChars)
+    }
+
+    private func promptAppContext(for session: DictationSession) -> String? {
+        guard session.config.dictation.memory.enabled, session.config.dictation.memory.includeAppContext else { return nil }
+        return DictationMemory.friendlyAppContext(bundleID: session.targetBundleID)
+    }
+
+    private func scheduleBackgroundDistill(for config: Config) {
+        guard config.dictation.memory.enabled, config.dictation.memory.autoDistill, config.cleanup.enabled else { return }
+        let store = memoryStore
+        let cleanup = config.cleanup
+        let memory = config.dictation.memory
+        Task.detached(priority: .utility) {
+            await MemoryDistiller.shared.distillIfNeeded(store: store, cleanup: cleanup, memory: memory)
+        }
     }
 
     private func askPanelClosed() {
@@ -987,7 +1018,8 @@ final class DictationController {
             + " handsFree=\(session.isHandsFree) firstBuffer=\(seconds(timings.firstBuffer)) recording=\(seconds(timings.recording))"
             + " modelWait=\(seconds(timings.modelWait)) transcribe=\(seconds(timings.transcription))"
             + " llm=\(seconds(timings.postProcessing)) insert=\(seconds(timings.insertion))"
-            + " rawChars=\(session.record.rawText.count) outChars=\((session.record.answer ?? session.record.cleanedText ?? session.record.filteredText).count)")
+            + " rawChars=\(session.record.rawText.count) outChars=\((session.record.answer ?? session.record.cleanedText ?? session.record.filteredText).count)"
+            + " memoryChars=\(session.memoryChars)")
         guard self.session === session else { return }
         self.session = nil
         processing = nil
@@ -1104,11 +1136,17 @@ final class DictationController {
             return await insert(filtered, session: session)
         }
         let start = Date()
+        let memoryBlock = promptMemory(for: session.config)
+        let appContext = promptAppContext(for: session)
+        session.memoryChars = memoryBlock?.count ?? 0
         do {
-            let cleaned = try await CleanupClient.shared.cleanUp(filtered, settings: cleanupSettings(for: session))
+            let cleaned = try await CleanupClient.shared.cleanUp(
+                filtered, settings: cleanupSettings(for: session), memory: memoryBlock, appContext: appContext
+            )
             session.record.timings.postProcessing = Date().timeIntervalSince(start)
             guard isCurrent(session) else { return end(session, outcome: .cancelled) }
             session.record.cleanedText = cleaned
+            scheduleBackgroundDistill(for: session.config)
             await insert(cleaned, session: session)
         } catch {
             guard isCurrent(session) else { return end(session, outcome: .cancelled) }

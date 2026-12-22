@@ -16,6 +16,9 @@ public enum Paths {
     public static let secretsFile = configDirectory.appendingPathComponent("secrets.toml")
 
     public static let supportDirectory = home.appendingPathComponent("Library/Application Support/alauncher", isDirectory: true)
+    public static let memoryFile = supportDirectory.appendingPathComponent("memory.md")
+    public static let correctionsFile = supportDirectory.appendingPathComponent("corrections.jsonl")
+    public static let memoryStateFile = supportDirectory.appendingPathComponent("memory-state.json")
     public static let cacheDirectory = home.appendingPathComponent("Library/Caches/alauncher", isDirectory: true)
     public static let logDirectory = home.appendingPathComponent("Library/Logs/alauncher", isDirectory: true)
 

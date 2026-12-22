@@ -31,6 +31,7 @@ It is configured only through text files, so there is no settings UI. The produc
 - the Ask runner (an Anthropic-style Messages API, with web search on the provider's side)
 - the inserter (types by default; pastes multi-line text)
 - the hands-free listener (Silero VAD segments, wake-phrase head checks)
+- the personal dictation memory store (`memory.md`, `corrections.jsonl`) and background distiller
 - the recording store
 
 ## Commands
@@ -48,7 +49,7 @@ Swift, the SDK and `codesign` come from Xcode (`xcrun swift`). The Nix dev shell
 
 - **Config:** `~/.config/alauncher/config.toml`, reloaded on save.
 - **Secrets:** `~/.config/alauncher/secrets.toml`, mode 0600, never in dotfiles.
-- **Data:** `~/Library/Application Support/alauncher`: frecency, dictation history, and the signing keychain password.
+- **Data:** `~/Library/Application Support/alauncher`: frecency, dictation history, personal dictation memory (`memory.md`, `corrections.jsonl`, `memory-state.json`), and the signing keychain password.
 - **Caches and logs:** `~/Library/Caches/alauncher` and `~/Library/Logs/alauncher`.
 - **Speech model:** `~/Library/Application Support/FluidAudio/Models/cohere-transcribe-2.0-nano/q8`.
 

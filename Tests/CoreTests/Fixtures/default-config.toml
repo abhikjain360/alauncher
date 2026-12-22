@@ -113,6 +113,13 @@ timeout = "30s"
 # prompt = """..."""
 # extra_body = {}
 
+[dictation.memory]
+enabled = true                          # inject personal vocabulary, ASR confusions and style memory into [cleanup]
+include_app_context = true              # tell [cleanup] which app you are dictating into
+auto_distill = true                     # fold logged corrections into memory.md via [cleanup] in the background
+max_chars = 2400                        # soft character budget for distilled memory.md
+corrections_limit = 500                 # oldest logged corrections are trimmed past this many
+
 [cleanup]
 enabled = true
 base_url = "https://api.deepseek.com"   # any OpenAI-compatible /chat/completions endpoint

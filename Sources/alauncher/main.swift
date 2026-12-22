@@ -20,8 +20,13 @@ let usage = """
       transcribe <audio>      transcribe an audio file with the speech model
       cleanup <text>          run the dictation cleanup on text
       ask <question>          ask the Ask backend
-      dictate-file <audio>    transcribe, then ask or clean up, and print
-      listen-file <audio>     replay hands-free listening and print events
+      dictate-file <audio>     transcribe, then ask or clean up, and print
+      listen-file <audio>      replay hands-free listening and print events
+      teach <text>             teach a word, heard -> intended confusion, or rule
+      fix [--id <uuid>]        edit a dictation in nvim and learn from your fix
+      history-choices          print recent dictations as launcher choices JSON
+      distill [--force]        fold logged corrections into memory.md
+      memory-path              ensure memory.md exists and print its path
 
     """
 
@@ -60,7 +65,7 @@ func runCommand(_ arguments: [String]) async -> Int32 {
         return 0
     case "search", "calc", "index":
         return await LauncherCLI.run(arguments, config: loadConfig())
-    case "transcribe", "cleanup", "ask", "dictate-file", "listen-file":
+    case "transcribe", "cleanup", "ask", "dictate-file", "listen-file", "teach", "fix", "history-choices", "distill", "memory-path":
         return await DictationCLI.run(arguments, config: loadConfig())
     default:
         FileHandle.standardError.write(Data("alauncher: unknown command \(arguments.first ?? "")\n\n\(usage)".utf8))

@@ -93,7 +93,7 @@ enum ConfigParsing {
             try validateKeys(table, allowed: [
                 "enabled", "hold_key", "raw_chord", "cancel_key", "model", "unload_after",
                 "min_duration", "start_delay", "max_duration", "input_device", "remove_fillers", "filler_words",
-                "history_limit", "save_recordings", "recordings_limit", "insert", "hands_free",
+                "history_limit", "save_recordings", "recordings_limit", "insert", "hands_free", "memory",
             ], path: "dictation")
             if table.contains(key: "insert") {
                 let insert = try requiredTable(table, key: "insert", path: "dictation.insert")
@@ -114,6 +114,12 @@ enum ConfigParsing {
                         _ = try requiredTable(cleanup, key: "extra_body", path: "dictation.hands_free.cleanup.extra_body")
                     }
                 }
+            }
+            if table.contains(key: "memory") {
+                let memory = try requiredTable(table, key: "memory", path: "dictation.memory")
+                try validateKeys(memory, allowed: [
+                    "enabled", "include_app_context", "auto_distill", "max_chars", "corrections_limit",
+                ], path: "dictation.memory")
             }
         }
         if root.contains(key: "cleanup") {
@@ -305,6 +311,26 @@ enum ConfigParsing {
                         override.extraBody = try jsonObject(body, path: "dictation.hands_free.cleanup.extra_body")
                     }
                     config.dictation.handsFree.cleanup = override
+                }
+            }
+            if dictation.contains(key: "memory") {
+                let memory = try requiredTable(dictation, key: "memory", path: "dictation.memory")
+                if let value = try optionalBool(memory, key: "enabled", path: "dictation.memory.enabled") {
+                    config.dictation.memory.enabled = value
+                }
+                if let value = try optionalBool(memory, key: "include_app_context", path: "dictation.memory.include_app_context") {
+                    config.dictation.memory.includeAppContext = value
+                }
+                if let value = try optionalBool(memory, key: "auto_distill", path: "dictation.memory.auto_distill") {
+                    config.dictation.memory.autoDistill = value
+                }
+                if let value = try optionalInt(memory, key: "max_chars", path: "dictation.memory.max_chars") {
+                    guard (200...20_000).contains(value) else { throw ConfigError("dictation.memory.max_chars: must be 200...20000") }
+                    config.dictation.memory.maxChars = value
+                }
+                if let value = try optionalInt(memory, key: "corrections_limit", path: "dictation.memory.corrections_limit") {
+                    guard value >= 0 else { throw ConfigError("dictation.memory.corrections_limit: must be >= 0") }
+                    config.dictation.memory.correctionsLimit = value
                 }
             }
         }

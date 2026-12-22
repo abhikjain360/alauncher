@@ -114,6 +114,19 @@ public struct DictationSettings: Equatable, Sendable {
     public var recordingsLimit = 200
     public var insert = InsertSettings()
     public var handsFree = HandsFreeSettings()
+    public var memory = MemorySettings()
+
+    public init() {}
+}
+
+public struct MemorySettings: Equatable, Sendable {
+    public var enabled = true
+    public var includeAppContext = true
+    public var autoDistill = true
+    /// Soft character budget for the distilled personal memory block.
+    public var maxChars = 2400
+    /// Maximum correction entries retained in `corrections.jsonl`.
+    public var correctionsLimit = 500
 
     public init() {}
 }

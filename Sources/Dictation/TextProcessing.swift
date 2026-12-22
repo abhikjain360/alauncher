@@ -106,14 +106,62 @@ public enum TextProcessing {
 
     // MARK: - Prompt
 
-    /// Replaces every `${output}` with the transcript. A template without the placeholder gets the
-    /// transcript appended after a blank line.
-    public static func fillPrompt(_ template: String, transcript: String) -> String {
-        let placeholder = "${output}"
-        if template.contains(placeholder) {
-            return template.replacingOccurrences(of: placeholder, with: transcript)
+    /// Replaces every `${output}` with the transcript, optionally injecting personal speaker memory
+    /// and a short target-app context hint.
+    ///
+    /// Keeps `<speaker_memory>` ahead of `<context>` and `<transcript>` so provider KV prefix caching
+    /// stays warm across dictations and app switches.
+    public static func fillPrompt(
+        _ template: String,
+        transcript: String,
+        memory: String? = nil,
+        appContext: String? = nil
+    ) -> String {
+        let outputPlaceholder = "${output}"
+        let memoryPlaceholder = "${memory}"
+        let trimmedMemory = memory?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedApp = appContext?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        var working = template
+        var memoryInserted = false
+        if working.contains(memoryPlaceholder) {
+            working = working.replacingOccurrences(of: memoryPlaceholder, with: trimmedMemory)
+            memoryInserted = true
         }
-        var base = template
+
+        var prefixBlocks: [String] = []
+        if !trimmedMemory.isEmpty, !memoryInserted {
+            prefixBlocks.append(
+                """
+                <speaker_memory>
+                Use this personal vocabulary, accent/ASR confusion map, and style guide for this speaker when fixing misheard words (only apply an entry when it fits the sentence context):
+
+                \(trimmedMemory)
+                </speaker_memory>
+                """
+            )
+        }
+        if !trimmedApp.isEmpty {
+            let escaped = trimmedApp.replacingOccurrences(of: "\"", with: "'")
+            prefixBlocks.append("<context app=\"\(escaped)\" />")
+        }
+
+        if !prefixBlocks.isEmpty {
+            let injection = prefixBlocks.joined(separator: "\n\n") + "\n\n"
+            if let tag = working.range(of: "<transcript>") {
+                working.insert(contentsOf: injection, at: tag.lowerBound)
+            } else if let token = working.range(of: outputPlaceholder) {
+                working.insert(contentsOf: injection, at: token.lowerBound)
+            } else {
+                while working.last?.isWhitespace == true { working.removeLast() }
+                working = working.isEmpty ? prefixBlocks.joined(separator: "\n\n") : working + "\n\n" + prefixBlocks.joined(separator: "\n\n")
+            }
+        }
+
+        if working.contains(outputPlaceholder) {
+            return working.replacingOccurrences(of: outputPlaceholder, with: transcript)
+        }
+        var base = working
         while base.last?.isWhitespace == true { base.removeLast() }
         return base.isEmpty ? transcript : base + "\n\n" + transcript
     }
