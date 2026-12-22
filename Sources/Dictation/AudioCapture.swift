@@ -186,6 +186,7 @@ final class AudioCapture {
     private let targetBox = AudioTargetBox()
     private var engineRunning = false
     private var configurationObserver: NSObjectProtocol?
+    private var configRetryTask: Task<Void, Never>?
 
     var isRecording: Bool { accumulator != nil }
     var isListening: Bool { listeningSink != nil }
@@ -280,6 +281,8 @@ final class AudioCapture {
     }
 
     private func halt() {
+        configRetryTask?.cancel()
+        configRetryTask = nil
         guard engineRunning else { return }
         targetBox.set(nil)
         engineRunning = false
@@ -362,19 +365,48 @@ final class AudioCapture {
     }
 
     /// Device or format change: the engine has stopped. Rebuild the converter and tap and carry on
-    /// with the same recording.
+    /// with the same recording or hands-free listening session.
     private func configurationChanged() {
+        configRetryTask?.cancel()
+        configRetryTask = nil
         guard targetBox.get() != nil else {
             prepareEngine()
             return
         }
-        log("audio: configuration changed during a recording; restarting input")
+        log("audio: configuration changed while active; restarting input")
         engine.inputNode.removeTap(onBus: 0)
         do {
             engineRunning = false
             try installTapAndStart()
         } catch {
-            log("audio: restart failed: \(error)")
+            log("audio: restart failed: \(error); retrying in 1 s")
+            scheduleConfigRestart()
+        }
+    }
+
+    private func scheduleConfigRestart() {
+        configRetryTask?.cancel()
+        configRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.retryConfigRestart()
+        }
+    }
+
+    private func retryConfigRestart() {
+        configRetryTask = nil
+        guard !engineRunning, targetBox.get() != nil else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        do {
+            try installTapAndStart()
+            log("audio: input restarted after configuration change")
+        } catch {
+            log("audio: retry restart failed: \(error); retrying in 2 s")
+            configRetryTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled else { return }
+                self?.retryConfigRestart()
+            }
         }
     }
 

@@ -7,6 +7,9 @@ struct HandsFreeSegmenterSettings: Equatable, Sendable {
     var endPauseSamples: Int
     var wakeTimeoutSamples: Int
     var maxDurationSamples: Int
+    /// Contiguous speech samples right after entering `.listening` (when no trailing speech was
+    /// heard in the wake check) that may still be the wake phrase's final syllable.
+    var wakeTailIgnoreSamples: Int
 
     init(
         preRollSamples: Int = 8_000,
@@ -14,7 +17,8 @@ struct HandsFreeSegmenterSettings: Equatable, Sendable {
         secondHeadCheckSamples: Int = 40_000,
         endPauseSamples: Int = 24_000,
         wakeTimeoutSamples: Int = 80_000,
-        maxDurationSamples: Int = 4_800_000
+        maxDurationSamples: Int = 4_800_000,
+        wakeTailIgnoreSamples: Int = 0
     ) {
         self.preRollSamples = max(0, preRollSamples)
         self.firstHeadCheckSamples = max(1, firstHeadCheckSamples)
@@ -22,13 +26,16 @@ struct HandsFreeSegmenterSettings: Equatable, Sendable {
         self.endPauseSamples = max(1, endPauseSamples)
         self.wakeTimeoutSamples = max(1, wakeTimeoutSamples)
         self.maxDurationSamples = max(1, maxDurationSamples)
+        self.wakeTailIgnoreSamples = max(0, wakeTailIgnoreSamples)
     }
 }
 
 struct HandsFreeSegmenter {
     enum HeadResult: Sendable {
-        case wake
+        case wake(hasTrailingSpeech: Bool)
         case other
+
+        static var wake: HeadResult { .wake(hasTrailingSpeech: false) }
     }
 
     enum Event: Sendable {
@@ -58,7 +65,11 @@ struct HandsFreeSegmenter {
     private var segmentEnded = false
     private var segmentEndReported = false
     private var headChecks = 0
+    private var hadSpeechSinceLastCheck = false
+    private var checkedEnded = false
     private var samplesAfterHeadResult = 0
+    private var postWakeContiguousSpeechSamples = 0
+    private var postWakeSawSilence = false
     private var speechAfterWake = false
 
     init(settings: HandsFreeSegmenterSettings = HandsFreeSegmenterSettings()) {
@@ -79,7 +90,11 @@ struct HandsFreeSegmenter {
         segmentEnded = false
         segmentEndReported = false
         headChecks = 0
+        hadSpeechSinceLastCheck = false
+        checkedEnded = false
         samplesAfterHeadResult = 0
+        postWakeContiguousSpeechSamples = 0
+        postWakeSawSilence = false
         speechAfterWake = false
     }
 
@@ -101,6 +116,8 @@ struct HandsFreeSegmenter {
             self.segmentEnded = false
             segmentEndReported = false
             headChecks = 0
+            hadSpeechSinceLastCheck = true
+            checkedEnded = false
             var events = [Event.segmentStart(sample: segmentStart)]
             events += addToSegment(samples: [], speech: speech, segmentEnded: segmentEnded)
             return events
@@ -114,20 +131,24 @@ struct HandsFreeSegmenter {
     mutating func headResult(_ result: HeadResult) -> [Event] {
         guard state == .checking else { return [] }
         switch result {
-        case .wake:
+        case .wake(let hasTrailingSpeech):
             state = .listening
             silenceSamples = 0
             samplesAfterHeadResult = 0
-            speechAfterWake = false
+            postWakeContiguousSpeechSamples = 0
+            postWakeSawSilence = false
+            speechAfterWake = hasTrailingSpeech
             return [.listening]
         case .other:
             guard segmentEnded else {
                 if headChecks == 1, segmentSamples.count >= settings.secondHeadCheckSamples {
-                    headChecks = 2
-                    return [.checkHead(samples: segmentSamples, segmentEnded: false)]
+                    return startHeadCheck(segmentEnded: false)
                 }
                 state = .segment
                 return []
+            }
+            if !checkedEnded, hadSpeechSinceLastCheck {
+                return startHeadCheck(segmentEnded: true)
             }
             let events = [Event.dropped]
             moveToIdle()
@@ -146,10 +167,8 @@ struct HandsFreeSegmenter {
                 segmentEndReported = true
                 events.append(.segmentEnd(sample: totalSamples))
             }
-            if headChecks == 0 {
-                state = .checking
-                headChecks = 1
-                events.append(.checkHead(samples: segmentSamples, segmentEnded: true))
+            if !checkedEnded, headChecks == 0 || hadSpeechSinceLastCheck {
+                events += startHeadCheck(segmentEnded: true)
             } else {
                 events.append(.dropped)
                 moveToIdle()
@@ -168,10 +187,19 @@ struct HandsFreeSegmenter {
         }
     }
 
+    private mutating func startHeadCheck(segmentEnded ended: Bool) -> [Event] {
+        state = .checking
+        headChecks += 1
+        hadSpeechSinceLastCheck = false
+        checkedEnded = ended
+        return [.checkHead(samples: segmentSamples, segmentEnded: ended)]
+    }
+
     private mutating func addToSegment(samples: [Float], speech: Bool, segmentEnded explicitEnd: Bool) -> [Event] {
         if !samples.isEmpty { segmentSamples.append(contentsOf: samples) }
         if speech {
             silenceSamples = 0
+            if !samples.isEmpty { hadSpeechSinceLastCheck = true }
         } else {
             silenceSamples += samples.count
         }
@@ -189,10 +217,8 @@ struct HandsFreeSegmenter {
                 segmentEndReported = true
                 events.append(.segmentEnd(sample: totalSamples))
             }
-            if headChecks == 0 || headChecks == 1 && segmentSamples.count < settings.secondHeadCheckSamples {
-                state = .checking
-                headChecks += 1
-                events.append(.checkHead(samples: segmentSamples, segmentEnded: true))
+            if !checkedEnded, headChecks == 0 || hadSpeechSinceLastCheck {
+                events += startHeadCheck(segmentEnded: true)
             } else {
                 events.append(.dropped)
                 moveToIdle()
@@ -200,14 +226,10 @@ struct HandsFreeSegmenter {
             return events
         }
         if headChecks == 0, segmentSamples.count >= settings.firstHeadCheckSamples {
-            state = .checking
-            headChecks = 1
-            return [.checkHead(samples: segmentSamples, segmentEnded: false)]
+            return startHeadCheck(segmentEnded: false)
         }
         if headChecks == 1, segmentSamples.count >= settings.secondHeadCheckSamples {
-            state = .checking
-            headChecks = 2
-            return [.checkHead(samples: segmentSamples, segmentEnded: false)]
+            return startHeadCheck(segmentEnded: false)
         }
         return []
     }
@@ -216,10 +238,21 @@ struct HandsFreeSegmenter {
         segmentSamples.append(contentsOf: samples)
         samplesAfterHeadResult += samples.count
         if speech {
-            speechAfterWake = true
+            if !speechAfterWake {
+                if postWakeSawSilence || settings.wakeTailIgnoreSamples == 0 {
+                    speechAfterWake = true
+                } else {
+                    postWakeContiguousSpeechSamples += samples.count
+                    if postWakeContiguousSpeechSamples > settings.wakeTailIgnoreSamples {
+                        speechAfterWake = true
+                    }
+                }
+            }
             silenceSamples = 0
         } else if speechAfterWake {
             silenceSamples += samples.count
+        } else {
+            postWakeSawSilence = true
         }
         if !speechAfterWake, samplesAfterHeadResult >= settings.wakeTimeoutSamples {
             let events = [Event.nothingHeard]
@@ -248,7 +281,11 @@ struct HandsFreeSegmenter {
         segmentEnded = false
         segmentEndReported = false
         headChecks = 0
+        hadSpeechSinceLastCheck = false
+        checkedEnded = false
         samplesAfterHeadResult = 0
+        postWakeContiguousSpeechSamples = 0
+        postWakeSawSilence = false
         speechAfterWake = false
     }
 

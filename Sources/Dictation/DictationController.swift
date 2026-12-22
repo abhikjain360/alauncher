@@ -75,6 +75,7 @@ final class DictationController {
     private var handsFreeIsOn = false
     private var handsFreeStarting = false
     private var handsFreePaused = false
+    private var handsFreeResumeRetry: Task<Void, Never>?
     private var handsFreeStartGeneration = 0
     private var handsFreeEpoch = 0
 
@@ -111,7 +112,7 @@ final class DictationController {
                 MainActor.assumeIsolated { self?.systemInterrupted(notification.name.rawValue) }
             })
         }
-        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 MainActor.assumeIsolated { self?.systemResumed(notification.name.rawValue) }
             })
@@ -297,6 +298,8 @@ final class DictationController {
     }
 
     private func stopHandsFree(reason: String, showMessage: Bool) {
+        handsFreeResumeRetry?.cancel()
+        handsFreeResumeRetry = nil
         guard handsFreeIsOn || handsFreeStarting else { return }
         handsFreeStartGeneration += 1
         handsFreeStarting = false
@@ -314,19 +317,24 @@ final class DictationController {
 
     private func restartHandsFreeAudio() {
         guard let listener = handsFreeListener, handsFreeIsOn, !handsFreePaused else { return }
+        handsFreeResumeRetry?.cancel()
+        handsFreeResumeRetry = nil
         audio.stopListening()
         resetHandsFreeListener(listener)
         let sink: @Sendable ([Float]) -> Void = { [weak listener] samples in listener?.receive(samples) }
         do {
             try audio.startListening(deviceSpec: config.dictation.inputDevice, sink: sink)
         } catch {
-            stopHandsFree(reason: "error", showMessage: true)
-            pill.flash(Self.logDescription(error), isError: true, duration: 3)
+            log("hands-free: audio restart failed (\(Self.logDescription(error))); retrying")
+            handsFreePaused = true
+            scheduleHandsFreeResume(reason: "audio restart", delaySeconds: 1)
         }
     }
 
     private func systemResumed(_ reason: String) {
         guard handsFreeIsOn, handsFreePaused, let listener = handsFreeListener, !audio.isRecording else { return }
+        handsFreeResumeRetry?.cancel()
+        handsFreeResumeRetry = nil
         do {
             let sink: @Sendable ([Float]) -> Void = { [weak listener] samples in listener?.receive(samples) }
             try audio.startListening(deviceSpec: config.dictation.inputDevice, sink: sink)
@@ -334,8 +342,37 @@ final class DictationController {
             resetHandsFreeListener(listener)
             log("hands-free: resumed (\(reason))")
         } catch {
-            stopHandsFree(reason: "error", showMessage: true)
-            pill.flash(Self.logDescription(error), isError: true, duration: 3)
+            log("hands-free: resume failed (\(Self.logDescription(error))); retrying")
+            scheduleHandsFreeResume(reason: reason, delaySeconds: 1)
+        }
+    }
+
+    private func scheduleHandsFreeResume(reason: String, delaySeconds: Double) {
+        handsFreeResumeRetry?.cancel()
+        let nextDelay = min(delaySeconds * 2, 10)
+        handsFreeResumeRetry = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.retryHandsFreeResume(reason: reason, nextDelaySeconds: nextDelay)
+        }
+    }
+
+    private func retryHandsFreeResume(reason: String, nextDelaySeconds: Double) {
+        handsFreeResumeRetry = nil
+        guard handsFreeIsOn, handsFreePaused, let listener = handsFreeListener else { return }
+        guard !audio.isRecording else {
+            scheduleHandsFreeResume(reason: reason, delaySeconds: 1)
+            return
+        }
+        do {
+            let sink: @Sendable ([Float]) -> Void = { [weak listener] samples in listener?.receive(samples) }
+            try audio.startListening(deviceSpec: config.dictation.inputDevice, sink: sink)
+            handsFreePaused = false
+            resetHandsFreeListener(listener)
+            log("hands-free: resumed after retry (\(reason))")
+        } catch {
+            log("hands-free: resume retry failed (\(Self.logDescription(error))); next in \(Int(nextDelaySeconds))s")
+            scheduleHandsFreeResume(reason: reason, delaySeconds: nextDelaySeconds)
         }
     }
 
@@ -546,6 +583,8 @@ final class DictationController {
 
     private func systemInterrupted(_ reason: String) {
         _ = dropPendingStart()
+        handsFreeResumeRetry?.cancel()
+        handsFreeResumeRetry = nil
         if handsFreeIsOn, !handsFreePaused {
             handsFreePaused = true
             audio.stopListening()
@@ -744,7 +783,9 @@ final class DictationController {
         let settings = session.config.dictation
         var text = output.text
         if session.isHandsFree {
-            if let rest = HandsFreePhrases.afterWakePhrase(in: text, wakePhrases: settings.handsFree.wakePhrases) {
+            if let rest = HandsFreePhrases.strippingWakePhrase(
+                from: text, wakePhrases: settings.handsFree.wakePhrases, leadingFillers: settings.fillerWords
+            ) {
                 text = rest
             }
             let stripped = HandsFreePhrases.strippingSendPhrase(from: text, sendPhrases: settings.handsFree.sendPhrases)

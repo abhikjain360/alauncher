@@ -89,3 +89,52 @@ private func contains(_ events: [HandsFreeSegmenter.Event], matching predicate: 
     _ = segmenter.headResult(.wake)
     #expect(contains(segmenter.finish()) { if case .nothingHeard = $0 { return true }; return false })
 }
+
+@Test func endedSegmentWithNewSpeechDuringCheckRunsFinalHeadCheck() {
+    var segmenter = HandsFreeSegmenter(settings: segmenterSettings)
+    _ = segmenter.append(chunk(0.5), speech: true)
+    var first: [HandsFreeSegmenter.Event] = []
+    for _ in 0..<4 { first += segmenter.append(chunk(0.5), speech: true) }
+    #expect(contains(first) { if case .checkHead = $0 { return true }; return false })
+    // User finished saying the rest of the wake phrase while check #1 was running, then paused.
+    _ = segmenter.append(chunk(0.5), speech: true)
+    _ = segmenter.append(chunk(0), speech: false)
+    _ = segmenter.append(chunk(0), speech: false)
+    let retry = segmenter.headResult(.other)
+    #expect(contains(retry) { if case .checkHead(_, let ended) = $0 { return ended }; return false })
+    #expect(!contains(retry) { if case .dropped = $0 { return true }; return false })
+    // If the final check also misses, drop cleanly without looping.
+    let dropped = segmenter.headResult(.other)
+    #expect(contains(dropped) { if case .dropped = $0 { return true }; return false })
+}
+
+@Test func wakeWithTrailingSpeechInHeadCheckDictatesInsteadOfTimingOut() {
+    var segmenter = HandsFreeSegmenter(settings: segmenterSettings)
+    _ = segmenter.append(chunk(0.5), speech: true)
+    for _ in 0..<4 { _ = segmenter.append(chunk(0.5), speech: true) }
+    #expect(segmenter.headResult(.wake(hasTrailingSpeech: true)).contains { if case .listening = $0 { return true }; return false })
+    _ = segmenter.append(chunk(0), speech: false)
+    let end = segmenter.append(chunk(0), speech: false)
+    #expect(contains(end) { if case .dictation = $0 { return true }; return false })
+}
+
+@Test func wakeTailSyllableDoesNotTriggerEarlyEmptyDictation() {
+    var settings = segmenterSettings
+    settings.wakeTailIgnoreSamples = 4_096
+    settings.wakeTimeoutSamples = 20_480
+    var segmenter = HandsFreeSegmenter(settings: settings)
+    _ = segmenter.append(chunk(0.5), speech: true)
+    for _ in 0..<4 { _ = segmenter.append(chunk(0.5), speech: true) }
+    _ = segmenter.headResult(.wake(hasTrailingSpeech: false))
+    // One buffered tail chunk of the wake word itself, followed by endPause silence while thinking.
+    _ = segmenter.append(chunk(0.5), speech: true)
+    let silence1 = segmenter.append(chunk(0), speech: false)
+    let silence2 = segmenter.append(chunk(0), speech: false)
+    #expect(!contains(silence1) { if case .dictation = $0 { return true }; return false })
+    #expect(!contains(silence2) { if case .dictation = $0 { return true }; return false })
+    // User then starts dictating and finishes.
+    _ = segmenter.append(chunk(0.5), speech: true)
+    _ = segmenter.append(chunk(0), speech: false)
+    let end = segmenter.append(chunk(0), speech: false)
+    #expect(contains(end) { if case .dictation = $0 { return true }; return false })
+}

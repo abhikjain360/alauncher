@@ -26,6 +26,9 @@ enum HandsFreeListenerEvent: Sendable {
 actor HandsFreeListener {
     typealias EventSink = @Sendable (Int, HandsFreeListenerEvent) -> Void
 
+    private static let speechStartThreshold: Float = 0.55
+    private static let speechContinueThreshold: Float = 0.35
+
     private let vad: VadManager
     private let transcriber: Transcriber
     private let onEvent: EventSink
@@ -38,6 +41,7 @@ actor HandsFreeListener {
     private var dictationSettings: DictationSettings
     private var samplePosition = 0
     private var followUpUntil: Int?
+    private var inSpeech = false
     private var isFailed = false
     private var isClosed = false
     private var isResetting = false
@@ -46,7 +50,7 @@ actor HandsFreeListener {
     static func load(
         settings: DictationSettings, transcriber: Transcriber, onEvent: @escaping EventSink
     ) async throws -> HandsFreeListener {
-        let vad = try await VadManager()
+        let vad = try await VadManager(config: VadConfig(defaultThreshold: 0.5))
         let listener = HandsFreeListener(vad: vad, settings: settings, transcriber: transcriber, onEvent: onEvent)
         await listener.start()
         return listener
@@ -106,6 +110,7 @@ actor HandsFreeListener {
         isResetting = true
         pendingSamples.removeAll(keepingCapacity: true)
         segmenter.reset()
+        inSpeech = false
         let state = await vad.makeStreamState()
         guard !isClosed, epoch == self.epoch else { return }
         streamState = state
@@ -120,6 +125,7 @@ actor HandsFreeListener {
         dictationSettings = settings
         segmenter.update(settings: Self.segmenterSettings(settings))
         pendingSamples.removeAll(keepingCapacity: true)
+        inSpeech = false
         let state = await vad.makeStreamState()
         guard !isClosed, epoch == self.epoch else { return }
         streamState = state
@@ -161,12 +167,16 @@ actor HandsFreeListener {
         do {
             let result = try await vad.processStreamingChunk(
                 chunk, state: streamState,
-                config: VadSegmentationConfig(minSilenceDuration: 0.6, speechPadding: 0.1)
+                config: VadSegmentationConfig(minSilenceDuration: 0.75, speechPadding: 0.1)
             )
             guard !isClosed, !isFailed, !Task.isCancelled, chunkEpoch == epoch else { return }
             streamState = result.state
             samplePosition += audioSamples.count
-            let events = segmenter.append(audioSamples, speech: result.probability >= 0.85, segmentEnded: result.event?.isEnd == true)
+            let speech = inSpeech
+                ? result.probability >= Self.speechContinueThreshold
+                : result.probability >= Self.speechStartThreshold
+            inSpeech = speech
+            let events = segmenter.append(audioSamples, speech: speech, segmentEnded: result.event?.isEnd == true)
             for event in events { await handle(event, epoch: chunkEpoch) }
         } catch {
             guard !isClosed, !isFailed, !Task.isCancelled, chunkEpoch == epoch else { return }
@@ -218,8 +228,14 @@ actor HandsFreeListener {
         guard !isClosed, !Task.isCancelled, checkEpoch == self.epoch else { return }
 
         let kind: HandsFreeHeadKind
-        if HandsFreePhrases.afterWakePhrase(in: output.text, wakePhrases: dictationSettings.handsFree.wakePhrases) != nil {
+        var wakeHasTrailingSpeech = false
+        if let rest = HandsFreePhrases.afterWakePhrase(
+            in: output.text,
+            wakePhrases: dictationSettings.handsFree.wakePhrases,
+            leadingFillers: dictationSettings.fillerWords
+        ) {
             kind = .wake
+            wakeHasTrailingSpeech = !TextProcessing.isBlank(rest)
         } else if segmentEnded && HandsFreePhrases.isOnly(output.text, phrases: dictationSettings.handsFree.offPhrases) {
             kind = .off
         } else if segmentEnded,
@@ -238,7 +254,9 @@ actor HandsFreeListener {
         } else if kind == .send {
             emit(.sendPhrase(samplePosition: samplePosition), epoch: checkEpoch)
         }
-        await report(segments: segmenter.headResult(kind == .wake ? .wake : .other), epoch: checkEpoch)
+        let headResult: HandsFreeSegmenter.HeadResult =
+            kind == .wake ? .wake(hasTrailingSpeech: wakeHasTrailingSpeech) : .other
+        await report(segments: segmenter.headResult(headResult), epoch: checkEpoch)
     }
 
     private func emit(_ event: HandsFreeListenerEvent, epoch: Int? = nil) {
@@ -252,11 +270,12 @@ actor HandsFreeListener {
     private static func segmenterSettings(_ settings: DictationSettings) -> HandsFreeSegmenterSettings {
         HandsFreeSegmenterSettings(
             preRollSamples: 8_000,
-            firstHeadCheckSamples: 20_000,
-            secondHeadCheckSamples: 40_000,
+            firstHeadCheckSamples: 24_576,
+            secondHeadCheckSamples: 49_152,
             endPauseSamples: sampleCount(settings.handsFree.endPause),
             wakeTimeoutSamples: sampleCount(settings.handsFree.wakeTimeout),
-            maxDurationSamples: sampleCount(settings.maxDuration)
+            maxDurationSamples: sampleCount(settings.maxDuration),
+            wakeTailIgnoreSamples: 4_096
         )
     }
 
