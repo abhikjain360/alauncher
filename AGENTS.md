@@ -26,7 +26,7 @@ It is configured only through text files, so there is no settings UI. The produc
 `Sources/Dictation` holds:
 - the key monitor (an active `CGEventTap`)
 - audio capture (AVAudioEngine)
-- Parakeet v2 via FluidAudio
+- Cohere Transcribe 2.0 Nano via FluidAudio
 - the cleanup client (OpenAI-compatible)
 - the Ask runner (an Anthropic-style Messages API, with web search on the provider's side)
 - the inserter (types by default; pastes multi-line text)
@@ -50,7 +50,7 @@ Swift, the SDK and `codesign` come from Xcode (`xcrun swift`). The Nix dev shell
 - **Secrets:** `~/.config/alauncher/secrets.toml`, mode 0600, never in dotfiles.
 - **Data:** `~/Library/Application Support/alauncher`: frecency, dictation history, and the signing keychain password.
 - **Caches and logs:** `~/Library/Caches/alauncher` and `~/Library/Logs/alauncher`.
-- **Speech model:** `~/Library/Application Support/FluidAudio/Models/parakeet-tdt-0.6b-v2`.
+- **Speech model:** `~/Library/Application Support/FluidAudio/Models/cohere-transcribe-2.0-nano/q8`.
 
 ## Rules
 

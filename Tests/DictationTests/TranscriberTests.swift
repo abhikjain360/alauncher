@@ -2,13 +2,15 @@ import Foundation
 import Testing
 @testable import Dictation
 
-@Test func modelNamesMapToParakeetVersions() {
-    #expect(ParakeetModel(name: "parakeet-tdt-0.6b-v2") == .v2)
-    #expect(ParakeetModel(name: "parakeet-tdt-0.6b-v3") == .v3)
-    #expect(ParakeetModel(name: " PARAKEET-TDT-0.6B-V3 ") == .v3)
-    #expect(ParakeetModel(name: "parakeet-tdt-0.6b-v2-coreml") == .v2)
-    #expect(ParakeetModel(name: "parakeet-tdt-0.6b") == nil)
-    #expect(ParakeetModel(name: "whisper-large-v3") == nil)
+@Test func modelNamesMapToCohereModels() {
+    #expect(CohereModel(name: "cohere-transcribe-2.0-nano") == .transcribe2Nano)
+    #expect(CohereModel(name: " COHERE-TRANSCRIBE-2.0-NANO ") == .transcribe2Nano)
+    #expect(CohereModel(name: "cohere-transcribe-2.0-nano-coreml") == .transcribe2Nano)
+    #expect(CohereModel(name: "cohere-transcribe-2.0-nano-q8") == .transcribe2Nano)
+    #expect(CohereModel(name: "cohere-2.0-nano") == .transcribe2Nano)
+    #expect(CohereModel(name: "2.0-nano") == .transcribe2Nano)
+    #expect(CohereModel(name: "parakeet-tdt-0.6b-v2") == nil)
+    #expect(CohereModel(name: "whisper-large-v3") == nil)
 }
 
 /// A folder of `.wav` recordings from `ALAUNCHER_TEST_AUDIO_DIR`. The transcription test is
@@ -17,7 +19,7 @@ private let recordingsDirectory: URL? = ProcessInfo.processInfo.environment["ALA
     .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
 
 private let canTranscribe = recordingsDirectory.map { FileManager.default.fileExists(atPath: $0.path) } == true
-    && Transcriber.modelFilesPresent(model: "parakeet-tdt-0.6b-v2")
+    && Transcriber.modelFilesPresent(model: "cohere-transcribe-2.0-nano")
 
 /// Transcribes every recording in `ALAUNCHER_TEST_AUDIO_DIR`. Recordings may be private, so only
 /// transcript lengths are printed.
@@ -29,7 +31,7 @@ func transcribesRealRecordings() async throws {
         .sorted { $0.lastPathComponent < $1.lastPathComponent }
     try #require(!files.isEmpty)
 
-    let transcriber = Transcriber(model: "parakeet-tdt-0.6b-v2", unloadAfter: .never)
+    let transcriber = Transcriber(model: "cohere-transcribe-2.0-nano", unloadAfter: .never)
     for file in files {
         let samples = try Transcriber.samples(fromFile: file)
         let output = try await transcriber.transcribe(samples)
@@ -41,8 +43,9 @@ func transcribesRealRecordings() async throws {
         ))
     }
 
-    // Shorter than FluidAudio's 0.3 s minimum: padded with silence instead of rejected.
+    // Pure silence is skipped cleanly without hallucinating tokens.
     let short = try await transcriber.transcribe([Float](repeating: 0, count: 2_400))
+    #expect(short.text.isEmpty)
     #expect(short.loadWait < 0.05)
     #expect(await transcriber.isLoaded)
     await transcriber.unload()

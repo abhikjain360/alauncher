@@ -98,7 +98,7 @@ public struct DictationSettings: Equatable, Sendable {
     public var holdKey = KeySpec(modifiers: [.rightOption], keyCode: nil)
     public var rawChord = KeySpec(modifiers: [.rightOption, .rightShift], keyCode: KeySpec.KeyCode.m)
     public var cancelKey = KeySpec(modifiers: [], keyCode: KeySpec.KeyCode.escape)
-    public var model = "parakeet-tdt-0.6b-v2"
+    public var model = "cohere-transcribe-2.0-nano"
     public var unloadAfter = DurationSetting.seconds(300)
     public var minDuration = DurationSetting.seconds(0.3)
     /// How long the hold key stays down before the mic turns on, so quick Option+key typing

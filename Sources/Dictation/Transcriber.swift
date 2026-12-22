@@ -11,37 +11,56 @@ public enum TranscriberStatus: Equatable, Sendable {
     case failed(String)
 }
 
-/// The Parakeet TDT versions `dictation.model` can name.
-enum ParakeetModel: Equatable, Sendable {
-    case v2
-    case v3
+/// The Cohere Transcribe checkpoint `dictation.model` can name.
+enum CohereModel: Equatable, Sendable {
+    case transcribe2Nano
 
-    /// `parakeet-tdt-0.6b-v2` → `.v2`, `…-v3` → `.v3`; nil for anything else.
+    /// `"cohere-transcribe-2.0-nano"` (with optional `-coreml` / `-q8` suffix) → `.transcribe2Nano`.
     init?(name: String) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard name.hasPrefix("parakeet") else { return nil }
-        if name.hasSuffix("-v2") || name.contains("-v2-") {
-            self = .v2
-        } else if name.hasSuffix("-v3") || name.contains("-v3-") {
-            self = .v3
-        } else {
+        let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch normalized {
+        case "cohere-transcribe-2.0-nano",
+             "cohere-transcribe-2.0-nano-coreml",
+             "cohere-transcribe-2.0-nano-q8",
+             "cohere-2.0-nano",
+             "2.0-nano":
+            self = .transcribe2Nano
+        default:
             return nil
         }
     }
 
-    var asrVersion: AsrModelVersion {
+    var configModel: CohereAsrConfig.Model {
         switch self {
-        case .v2: return .v2
-        case .v3: return .v3
+        case .transcribe2Nano: return .transcribe2Nano
+        }
+    }
+
+    var repo: Repo { configModel.repo }
+
+    /// `"base"` skips the unused 51 MB FP32 word-timestamp alignment head while keeping the
+    /// v3 INT8 encoder, INT8 v5 decoder, cross-KV projection, and vocabulary.
+    var downloadVariant: String { "base" }
+
+    var cacheDirectory: URL {
+        MLModelConfigurationUtils.defaultModelsDirectory(for: repo)
+    }
+
+    var requiredFiles: Set<String> {
+        switch self {
+        case .transcribe2Nano:
+            return ModelNames.CohereTranscribe.requiredModelsNanoWithWordTimestamps.subtracting([
+                ModelNames.CohereTranscribe.alignmentHeadCompiledFile,
+                ModelNames.CohereTranscribe.alignmentTokenizer,
+            ])
         }
     }
 }
 
-/// Parakeet TDT through FluidAudio, used exactly as in spike/asr-bench.
+/// Cohere Transcribe 2.0 Nano through FluidAudio (`CoherePipeline`).
 ///
 /// `prepare()` starts a load (downloading first if the files are missing) and returns at once;
-/// `transcribe` waits for a load in progress. The model unloads `unloadAfter` after its last use,
-/// which is cheap: reloading takes ~0.14 s, hidden inside the mic's ~150 ms start.
+/// `transcribe` waits for a load in progress. The model unloads `unloadAfter` after its last use.
 public actor Transcriber {
     public struct Output: Sendable {
         public var text: String
@@ -50,31 +69,40 @@ public actor Transcriber {
         public var transcription: TimeInterval
     }
 
-    /// FluidAudio rejects audio shorter than 0.3 s; short clips are padded with silence to this.
+    /// Pad very short clips with trailing silence up to 1 s before computing mel frames.
     static let minimumSamples = 16_000
     static let sampleRate = 16_000.0
 
     private let log = Log.main
     private let onStatus: @Sendable (TranscriberStatus) -> Void
-    private var model: ParakeetModel
+    private let pipeline = CoherePipeline()
+    private var model: CohereModel
     private var unloadAfter: TimeInterval?
-    private var manager: AsrManager?
-    private var loadTask: Task<AsrManager, Error>?
+    private var models: CoherePipeline.LoadedModels?
+    private var loadTask: Task<CoherePipeline.LoadedModels, Error>?
     private var unloadTask: Task<Void, Never>?
     private var activeUses = 0
 
     public init(model: String, unloadAfter: DurationSetting, onStatus: @escaping @Sendable (TranscriberStatus) -> Void = { _ in }) {
-        self.model = ParakeetModel(name: model) ?? .v2
+        self.model = CohereModel(name: model) ?? .transcribe2Nano
         self.unloadAfter = unloadAfter.timeInterval
         self.onStatus = onStatus
-        if ParakeetModel(name: model) == nil {
-            Log.main("transcriber: unknown dictation.model \(model), using parakeet-tdt-0.6b-v2")
+        if CohereModel(name: model) == nil {
+            Log.main("transcriber: unknown dictation.model \(model), using cohere-transcribe-2.0-nano")
         }
     }
 
     public static func modelFilesPresent(model: String) -> Bool {
-        let version = (ParakeetModel(name: model) ?? .v2).asrVersion
-        return AsrModels.modelsExist(at: AsrModels.defaultCacheDirectory(for: version), version: version)
+        let resolved = CohereModel(name: model) ?? .transcribe2Nano
+        return filesPresent(for: resolved)
+    }
+
+    private static func filesPresent(for model: CohereModel) -> Bool {
+        let fm = FileManager.default
+        let dir = model.cacheDirectory
+        return model.requiredFiles.allSatisfy { file in
+            fm.fileExists(atPath: dir.appendingPathComponent(file).path)
+        }
     }
 
     /// A WAV (or any AVAudioFile format) as 16 kHz mono Float32.
@@ -82,7 +110,7 @@ public actor Transcriber {
         try AudioConverter().resampleAudioFile(url)
     }
 
-    public var isLoaded: Bool { manager != nil }
+    public var isLoaded: Bool { models != nil }
 
     /// Starts loading if unloaded and returns at once. Resets the idle timer.
     public nonisolated func prepare() {
@@ -90,21 +118,18 @@ public actor Transcriber {
     }
 
     private func beginPrepare() {
-        if manager == nil { startLoad() }
+        if models == nil { startLoad() }
         scheduleUnload()
     }
 
     /// Follows config changes. A different model drops the loaded one.
     public func update(model name: String, unloadAfter: DurationSetting) async {
         self.unloadAfter = unloadAfter.timeInterval
-        if let newModel = ParakeetModel(name: name), newModel != model {
+        if let newModel = CohereModel(name: name), newModel != model {
             model = newModel
             loadTask = nil
-            // A transcription still using the old manager keeps it alive until it finishes.
-            if let manager {
-                self.manager = nil
-                if activeUses == 0 { await manager.cleanup() }
-            }
+            // A transcription still using the old models keeps them alive until it finishes.
+            models = nil
         }
         scheduleUnload()
     }
@@ -117,16 +142,21 @@ public actor Transcriber {
             scheduleUnload()
         }
         let waitStart = Date()
-        let manager = try await loadedManager()
+        let loaded = try await loadedModels()
         let loadWait = Date().timeIntervalSince(waitStart)
 
         var audio = samples
         if audio.count < Self.minimumSamples {
             audio += [Float](repeating: 0, count: Self.minimumSamples - audio.count)
         }
-        var decoderState = TdtDecoderState.make()
         let start = Date()
-        let result = try await manager.transcribe(audio, decoderState: &decoderState)
+        let result = try await pipeline.transcribeLong(
+            audio: audio,
+            models: loaded,
+            language: .english,
+            transcriptMode: .clean,
+            skipSilentWindows: true
+        )
         return Output(
             text: result.text.trimmingCharacters(in: .whitespacesAndNewlines),
             loadWait: loadWait,
@@ -136,57 +166,67 @@ public actor Transcriber {
 
     /// Unloads now, unless a transcription is running.
     public func unload() async {
-        guard activeUses == 0, let manager else { return }
-        self.manager = nil
-        await manager.cleanup()
+        guard activeUses == 0, models != nil else { return }
+        models = nil
         onStatus(.unloaded)
         log("transcriber: unloaded")
     }
 
-    private func loadedManager() async throws -> AsrManager {
-        if let manager { return manager }
+    private func loadedModels() async throws -> CoherePipeline.LoadedModels {
+        if let models { return models }
         let task = startLoad()
         return try await task.value
     }
 
     @discardableResult
-    private func startLoad() -> Task<AsrManager, Error> {
+    private func startLoad() -> Task<CoherePipeline.LoadedModels, Error> {
         if let loadTask { return loadTask }
-        let version = model.asrVersion
+        let target = model
         let onStatus = self.onStatus
         let log = self.log
-        let task = Task<AsrManager, Error>.detached(priority: .userInitiated) {
+        let task = Task<CoherePipeline.LoadedModels, Error>.detached(priority: .userInitiated) {
             let started = Date()
-            let directory = AsrModels.defaultCacheDirectory(for: version)
-            if !AsrModels.modelsExist(at: directory, version: version) {
+            let directory = target.cacheDirectory
+            if !Self.filesPresent(for: target) {
                 log("transcriber: model files missing; downloading to \(directory.path)")
                 onStatus(.downloading(nil))
-                _ = try await AsrModels.download(to: directory, version: version) { progress in
-                    onStatus(.downloading(progress.fractionCompleted))
-                }
+                let modelsRoot = MLModelConfigurationUtils.defaultModelsDirectory()
+                try await ModelHub.download(
+                    target.repo,
+                    to: modelsRoot,
+                    variant: target.downloadVariant,
+                    progressHandler: { progress in
+                        // ModelHub reserves [0, 0.5] for download; rescale to [0, 1] for the pill.
+                        onStatus(.downloading(min(1.0, progress.fractionCompleted * 2.0)))
+                    }
+                )
                 log(String(format: "transcriber: downloaded in %.1f s", Date().timeIntervalSince(started)))
             }
             onStatus(.loading)
             let loadStart = Date()
-            let models = try await AsrModels.load(from: directory, version: version)
-            let manager = AsrManager(config: .default)
-            try await manager.loadModels(models)
-            log(String(format: "transcriber: loaded in %.2f s", Date().timeIntervalSince(loadStart)))
-            return manager
+            let loaded = try await CoherePipeline.loadModels(
+                encoderDir: directory,
+                decoderDir: directory,
+                vocabDir: directory,
+                model: target.configModel,
+                wordTimestamps: false
+            )
+            log(String(format: "transcriber: loaded Cohere \(target.configModel.rawValue) (\(loaded.decoderVariant)) in %.2f s", Date().timeIntervalSince(loadStart)))
+            return loaded
         }
         loadTask = task
         Task { await self.finishLoad(task) }
         return task
     }
 
-    private func finishLoad(_ task: Task<AsrManager, Error>) async {
+    private func finishLoad(_ task: Task<CoherePipeline.LoadedModels, Error>) async {
         do {
             let loaded = try await task.value
             // Superseded by a model change. A transcription that awaited this load may still be
             // using it; dropping the reference frees it once that finishes.
             guard loadTask == task else { return }
             loadTask = nil
-            manager = loaded
+            models = loaded
             onStatus(.ready)
             scheduleUnload()
         } catch {
